@@ -48,6 +48,7 @@ export function WindowsBridgeView({
   const [scriptSource, setScriptSource] = useState<string>('');
   const [copiedSource, setCopiedSource] = useState(false);
   const [launchAppOnStartup, setLaunchAppOnStartup] = useState(true);
+  const [oneClickEnableStartup, setOneClickEnableStartup] = useState(false);
 
   const scriptQuery = new URLSearchParams({
     port: String(config.port),
@@ -62,6 +63,16 @@ export function WindowsBridgeView({
     ...(currentOrigin ? { appUrl: currentOrigin } : {}),
   }).toString();
 
+  const oneClickQuery = new URLSearchParams({
+    port: String(config.port),
+    ptt: config.globalPttKey,
+    toggle: config.globalToggleKey,
+    restore: String(config.restoreClipboard),
+    startup: String(oneClickEnableStartup),
+    ...(currentOrigin ? { appUrl: currentOrigin } : {}),
+  }).toString();
+
+  const oneClickUrl = `/api/bridge/one-click?${oneClickQuery}`;
   const ps1DownloadUrl = `/api/bridge/script?${scriptQuery}`;
   const batDownloadUrl = `/api/bridge/launcher`;
   const startupEnableUrl = `/api/bridge/startup-enable?${startupQuery}`;
@@ -190,12 +201,54 @@ export function WindowsBridgeView({
         )}
       </section>
 
+      {/* One-Click Desktop Test & Launch */}
+      <section className="rounded-xl bg-[#12141A] border border-[#F59E0B]/35 p-6 space-y-4">
+        <div className="space-y-1.5">
+          <h3 className="text-base font-semibold text-[#F3F4F6]">
+            One-Click Windows Desktop Launcher
+          </h3>
+          <p className="text-xs text-[#9CA3AF] max-w-[66ch] leading-relaxed">
+            Download one self-contained file and double-click it. It installs and starts the
+            silent background bridge automatically, then opens Cadence in its own standalone
+            Edge/Chrome desktop window so <span className="font-mono text-[#E5E7EB]">
+              {BRIDGE_KEY_LABELS[config.globalPttKey] ?? config.globalPttKey}
+            </span>{' '}
+            and the floating Mini Pill work across every Windows app right away.
+          </p>
+        </div>
+
+        <label className="flex items-center gap-2.5 text-xs text-[#D1D5DB] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={oneClickEnableStartup}
+            onChange={(e) => setOneClickEnableStartup(e.target.checked)}
+            className="w-4 h-4 accent-[#F59E0B] cursor-pointer"
+          />
+          <span>Also turn on automatically every time Windows starts</span>
+        </label>
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <a
+            href={oneClickUrl}
+            download="Launch-Cadence.bat"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#0A0B0E] bg-[#F59E0B] hover:bg-[#FBBF24] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" />
+            Download Launch-Cadence.bat
+          </a>
+          <span className="text-xs text-[#6B7280]">
+            Single file · No installs · Works on Windows 10 &amp; 11
+          </span>
+        </div>
+      </section>
+
       {/* Bridge Configuration */}
       <section className="space-y-5">
         <div>
           <h3 className="text-sm font-semibold text-[#F3F4F6]">1. Configure Global Windows Hotkeys</h3>
           <p className="text-xs text-[#9CA3AF] mt-0.5">
-            Changes update the generated script immediately. Re-download <span className="font-mono text-[#D1D5DB]">CadenceBridge.ps1</span> after changing keys.
+            Changes update both <span className="font-mono text-[#D1D5DB]">Launch-Cadence.bat</span>{' '}
+            and <span className="font-mono text-[#D1D5DB]">CadenceBridge.ps1</span> immediately.
           </p>
         </div>
 

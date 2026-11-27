@@ -463,3 +463,89 @@ pause
 `;
 }
 
+export function generateOneClickLauncher(
+  optsInput: Partial<BridgeScriptOptions> & {
+    appUrl?: string;
+    enableStartup?: boolean;
+  }
+): string {
+  const opts = sanitizeBridgeOptions(optsInput);
+  const safeUrl = sanitizeHttpUrl(optsInput.appUrl);
+  const enableStartup = optsInput.enableStartup === true;
+  const ps1Source = generatePowerShellBridge(opts);
+
+  return `@echo off
+title Cadence One-Click Desktop Launcher
+set "CADENCE_SELF=%~f0"
+echo Setting up Cadence Windows Bridge and launching desktop window...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$r = Get-Content -LiteralPath $env:CADENCE_SELF -Raw; $s = ($r -split '###CADENCE_SETUP_BEGIN###', 2)[1]; $setup = ($s -split '###CADENCE_PS1_BEGIN###', 2)[0]; Invoke-Expression $setup"
+if errorlevel 1 pause
+goto :EOF
+###CADENCE_SETUP_BEGIN###
+$ErrorActionPreference = 'Stop'
+$raw = Get-Content -LiteralPath $env:CADENCE_SELF -Raw
+$bridgeCode = ($raw -split '###CADENCE_PS1_BEGIN###', 2)[1].TrimStart()
+
+$installDir = Join-Path $env:LOCALAPPDATA 'Cadence'
+New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+
+$ps1Path = Join-Path $installDir 'CadenceBridge.ps1'
+Set-Content -LiteralPath $ps1Path -Value $bridgeCode -Encoding UTF8
+
+# Stop any older running bridge instance so port ${opts.port} is always clean
+Get-CimInstance Win32_Process |
+  Where-Object { $_.CommandLine -like '*CadenceBridge.ps1*' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 150
+
+# Write silent background launcher (no black console window left open)
+$vbsPath = Join-Path $installDir 'CadenceBridge-Silent.vbs'
+$vbsLines = @(
+  'Set objShell = CreateObject("WScript.Shell")',
+  ('objShell.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""' + $ps1Path + '""", 0, False')
+)
+Set-Content -LiteralPath $vbsPath -Value ($vbsLines -join [Environment]::NewLine) -Encoding ASCII
+
+# Start the bridge silently right now
+Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + $vbsPath + '"')
+
+$appUrl = '${safeUrl}'
+$browserCandidates = @(
+  "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe",
+  "\${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe",
+  "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe",
+  "\${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe",
+  "$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe"
+)
+$browser = $browserCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+${
+  enableStartup
+    ? `$startupDir = [Environment]::GetFolderPath('Startup')
+Copy-Item -LiteralPath $vbsPath -Destination (Join-Path $startupDir 'CadenceBridge-Silent.vbs') -Force
+if ($appUrl) {
+  $ws = New-Object -ComObject WScript.Shell
+  $lnk = $ws.CreateShortcut((Join-Path $startupDir 'Cadence App.lnk'))
+  if ($browser) {
+    $lnk.TargetPath = $browser
+    $lnk.Arguments = '--app=' + $appUrl
+  } else {
+    $lnk.TargetPath = $appUrl
+  }
+  $lnk.Save()
+}`
+    : '# Startup auto-launch not requested'
+}
+
+if ($appUrl) {
+  if ($browser) {
+    Start-Process -FilePath $browser -ArgumentList ('--app=' + $appUrl)
+  } else {
+    Start-Process -FilePath $appUrl
+  }
+}
+###CADENCE_PS1_BEGIN###
+${ps1Source}`;
+}
+
+

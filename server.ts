@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   generateBatchLauncher,
+  generateOneClickLauncher,
   generatePowerShellBridge,
   generateStartupInstaller,
   generateStartupRemover,
@@ -398,6 +399,23 @@ async function startServer() {
       console.error('[POST /api/dictate] error:', message);
       res.status(status).json({ error: message });
     }
+  });
+
+  app.get('/api/bridge/one-click', (req, res) => {
+    const opts = sanitizeBridgeOptions({
+      port: req.query.port ? Number(req.query.port) : undefined,
+      globalPttKey: typeof req.query.ptt === 'string' ? req.query.ptt : undefined,
+      globalToggleKey: typeof req.query.toggle === 'string' ? req.query.toggle : undefined,
+      restoreClipboard: req.query.restore !== 'false',
+    });
+    const appUrl =
+      typeof req.query.appUrl === 'string' && req.query.appUrl.trim()
+        ? req.query.appUrl
+        : process.env.APP_URL || '';
+    const enableStartup = req.query.startup === 'true';
+    const bat = generateOneClickLauncher({ ...opts, appUrl, enableStartup });
+    res.setHeader('Content-Disposition', 'attachment; filename="Launch-Cadence.bat"');
+    res.type('text/plain; charset=utf-8').send(bat);
   });
 
   app.get('/api/bridge/script', (req, res) => {
