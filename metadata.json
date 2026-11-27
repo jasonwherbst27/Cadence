@@ -1,0 +1,6 @@
+{
+  "name": "Cadence",
+  "description": "Fast desktop voice dictation with ambient noise filtering, smart vocal detractor cleanup, and a Windows auto-paste helper bridge.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
