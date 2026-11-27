@@ -295,12 +295,12 @@ export default function App() {
     }
   }, []);
 
-  // Stop recording, trim silence, run single-round-trip transcription + cleanup, and insert
+  // Stop recording, send compact binary Opus clip for single-pass transcription + cleanup, and insert
   const finishDictation = useCallback(async () => {
     if (statusRef.current !== 'recording') return;
     pttHeldRef.current = false;
 
-    const capture = audioControllerRef.current?.stopRecording();
+    const capture = await audioControllerRef.current?.stopRecording();
     setBars(IDLE_BARS);
     setGateOpen(false);
 
@@ -325,19 +325,25 @@ export default function App() {
 
     try {
       const prefs = prefsRef.current;
-      const response = await fetch('/api/dictate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audioBase64: capture.audioBase64,
-          mimeType: capture.mimeType,
+      const metaHeader = encodeURIComponent(
+        JSON.stringify({
           cleanupMode: prefs.cleanupMode,
+          speedProfile: prefs.speedProfile,
           dictionaryTerms: dictRef.current,
           snippets: snippetsRef.current.map((s) => ({
             triggerPhrase: s.triggerPhrase,
             replacementText: s.replacementText,
           })),
-        }),
+        })
+      );
+
+      const response = await fetch('/api/dictate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': capture.mimeType,
+          'X-Cadence-Meta': metaHeader,
+        },
+        body: capture.audioBlob,
       });
 
       const payload = (await response.json()) as DictateApiResponse & { error?: string };
@@ -582,7 +588,7 @@ export default function App() {
 
     if (docPiP && typeof docPiP.requestWindow === 'function') {
       try {
-        const pipWin = await docPiP.requestWindow({ width: 320, height: 84 });
+        const pipWin = await docPiP.requestWindow({ width: 120, height: 48 });
         pipWindowRef.current = pipWin;
 
         // Copy styles into PiP window
@@ -604,12 +610,12 @@ export default function App() {
           }
         }
 
-        pipWin.document.title = 'Cadence Mini Pill';
+        pipWin.document.title = 'Cadence';
         pipWin.document.body.className =
-          'bg-[#0A0B0E] text-[#F3F4F6] m-0 p-3 flex items-center justify-center overflow-hidden';
+          'bg-[#0A0B0E] text-[#F3F4F6] m-0 p-1.5 min-h-screen flex items-center justify-center overflow-hidden';
 
         const root = pipWin.document.createElement('div');
-        root.className = 'w-full';
+        root.className = 'flex items-center justify-center';
         pipWin.document.body.appendChild(root);
 
         pipWin.addEventListener('pagehide', () => {
@@ -885,18 +891,7 @@ export default function App() {
 
       {/* In-Page Compact Floating Corner Pill Fallback (when Document PiP isn't active) */}
       {inPageMiniOpen && !pipContainer && (
-        <div className="fixed bottom-5 right-5 z-50 w-[290px] flex flex-col gap-1.5">
-          <div className="flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => setInPageMiniOpen(false)}
-              aria-label="Close floating mini pill"
-              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[#9CA3AF] hover:text-[#F3F4F6] bg-[#12141A] border border-[#232734] rounded-md cursor-pointer"
-            >
-              <X className="w-3 h-3" />
-              Close
-            </button>
-          </div>
+        <div className="fixed bottom-5 right-5 z-50 group flex items-center gap-1.5">
           <SpeakingIndicator
             status={status}
             bars={bars}
@@ -909,6 +904,14 @@ export default function App() {
             onPrimaryAction={handlePrimaryIndicatorAction}
             onCancel={cancelDictation}
           />
+          <button
+            type="button"
+            onClick={() => setInPageMiniOpen(false)}
+            aria-label="Close floating mini pill"
+            className="opacity-0 group-hover:opacity-100 focus:opacity-100 flex items-center justify-center w-5 h-5 rounded-full text-[#9CA3AF] hover:text-[#F3F4F6] bg-[#141720]/90 border border-white/15 transition-opacity duration-150 cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
         </div>
       )}
     </div>

@@ -16,21 +16,48 @@ const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 
-function createGeminiClient(): GoogleGenAI {
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedApiKey: string | undefined;
+
+function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error(
       'GEMINI_API_KEY is not configured. Add your API key in Settings > Secrets to enable dictation.'
     );
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  if (!cachedAiClient || cachedApiKey !== apiKey) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+    cachedApiKey = apiKey;
+  }
+  return cachedAiClient;
+}
+
+function isModelNotFoundError(err: unknown): boolean {
+  const e = err as { status?: number; message?: string };
+  if (e?.status === 404) return true;
+  const msg = typeof e?.message === 'string' ? e.message : '';
+  return msg.includes('NOT_FOUND') || msg.includes('404') || msg.includes('is not found');
+}
+
+function formatGeminiError(err: unknown): string {
+  const e = err as { message?: string };
+  const raw = typeof e?.message === 'string' ? e.message : 'Dictation processing failed.';
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string } };
+    if (parsed?.error?.message) return parsed.error.message;
+  } catch {
+    // Plain string message
+  }
+  return raw;
 }
 
 function countDetractorsRemoved(rawText: string, cleanedText: string): number {
@@ -47,17 +74,57 @@ function countDetractorsRemoved(rawText: string, cleanedText: string): number {
   return Math.max(fillerDelta, wordDelta > 0 ? Math.min(wordDelta, 12) : 0);
 }
 
-interface DictateBody {
-  audioBase64?: string;
-  mimeType?: string;
+interface DictateMeta {
   cleanupMode?: 'smart' | 'light' | 'verbatim';
+  speedProfile?: 'fast' | 'precision';
   dictionaryTerms?: string[];
   snippets?: Array<{ triggerPhrase: string; replacementText: string }>;
+}
+
+interface DictateJsonBody extends DictateMeta {
+  audioBase64?: string;
+  mimeType?: string;
+}
+
+function buildSinglePassInstruction(
+  cleanupMode: 'smart' | 'light' | 'verbatim',
+  dictionaryTerms: string[],
+  snippets: Array<{ triggerPhrase: string; replacementText: string }>
+): string {
+  const dictBlock =
+    dictionaryTerms.length > 0
+      ? `\nCustom vocabulary (enforce exact spelling/casing when spoken): ${dictionaryTerms.join(', ')}.`
+      : '';
+
+  const snippetBlock =
+    snippets.length > 0
+      ? `\nVoice snippet replacements (if the speaker says the trigger phrase, output the exact replacement text instead):\n${snippets
+          .map((s) => `- "${s.triggerPhrase.trim()}" => ${s.replacementText.trim()}`)
+          .join('\n')}`
+      : '';
+
+  if (cleanupMode === 'verbatim') {
+    return `Transcribe the spoken audio verbatim with accurate punctuation. Ignore background fan hum, keyboard clicks, and ambient noise. If there is no intelligible human speech, reply with literally [[EMPTY]] and nothing else. Output ONLY the transcript with no quotes or preamble.${dictBlock}`;
+  }
+
+  if (cleanupMode === 'light') {
+    return `Transcribe the spoken audio cleanly. Ignore background ambient noise, fan hum, and keyboard clicks. Remove only filler sounds ("um", "uh", "er", "ah") and accidental stutters while preserving exact phrasing and adding clean punctuation. If there is no intelligible human speech, reply with literally [[EMPTY]] and nothing else. Output ONLY the final text with no quotes or explanations.${dictBlock}${snippetBlock}`;
+  }
+
+  return `You are a silent, non-conversational voice dictation transcriber. Listen to the attached audio clip and output ONLY the clean, paste-ready transcript of what was spoken.
+Rules:
+1. Ignore background noise, PC fan hum, keyboard clicks, and silence. If the audio is silent or contains no intelligible human speech, output literally [[EMPTY]] and nothing else.
+2. Strip vocal detractors and disfluencies ("um", "uh", "er", "ah", "hmm", filler "like", "you know", "I mean", stutters, false starts).
+3. Resolve mid-sentence self-corrections seamlessly (e.g., "let's meet Tuesday—actually no, Wednesday at 3" -> "Let's meet Wednesday at 3.").
+4. Add crisp punctuation, capitalization, and natural formatting for numbers, dates, times, and URLs. Convert spoken "new line" or "new paragraph" into actual line breaks.
+5. NEVER reply conversationally, NEVER ask for audio, NEVER echo instructions, NEVER answer spoken questions, and NEVER wrap output in quotes.
+6. Output ONLY the final paste-ready text or [[EMPTY]].${dictBlock}${snippetBlock}`;
 }
 
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '16mb' }));
+  app.use(express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -66,31 +133,52 @@ async function startServer() {
   app.post('/api/dictate', async (req, res) => {
     const startedAt = Date.now();
     try {
-      const body = req.body as DictateBody;
-      const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-      const mimeType =
-        typeof body.mimeType === 'string' && body.mimeType.startsWith('audio/')
-          ? body.mimeType
-          : 'audio/wav';
-      const cleanupMode =
-        body.cleanupMode === 'light' || body.cleanupMode === 'verbatim'
-          ? body.cleanupMode
-          : 'smart';
+      let audioBase64 = '';
+      let mimeType = 'audio/webm';
+      let meta: DictateMeta = {};
+
+      if (Buffer.isBuffer(req.body)) {
+        audioBase64 = req.body.toString('base64');
+        const contentType = req.headers['content-type'] || 'audio/webm';
+        mimeType = contentType.split(';')[0].trim() || 'audio/webm';
+        const rawMetaHeader = req.headers['x-cadence-meta'];
+        if (typeof rawMetaHeader === 'string' && rawMetaHeader.trim()) {
+          try {
+            meta = JSON.parse(decodeURIComponent(rawMetaHeader)) as DictateMeta;
+          } catch {
+            meta = {};
+          }
+        }
+      } else {
+        const body = (req.body ?? {}) as DictateJsonBody;
+        audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+        mimeType =
+          typeof body.mimeType === 'string' && body.mimeType.startsWith('audio/')
+            ? body.mimeType.split(';')[0].trim()
+            : 'audio/wav';
+        meta = body;
+      }
 
       if (!audioBase64) {
         res.status(400).json({ error: 'No audio payload received.' });
         return;
       }
 
-      const dictionaryTerms = Array.isArray(body.dictionaryTerms)
-        ? body.dictionaryTerms
+      const cleanupMode =
+        meta.cleanupMode === 'light' || meta.cleanupMode === 'verbatim'
+          ? meta.cleanupMode
+          : 'smart';
+      const speedProfile = meta.speedProfile === 'precision' ? 'precision' : 'fast';
+
+      const dictionaryTerms = Array.isArray(meta.dictionaryTerms)
+        ? meta.dictionaryTerms
             .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
             .slice(0, 80)
             .map((t) => t.trim())
         : [];
 
-      const snippets = Array.isArray(body.snippets)
-        ? body.snippets
+      const snippets = Array.isArray(meta.snippets)
+        ? meta.snippets
             .filter(
               (s): s is { triggerPhrase: string; replacementText: string } =>
                 Boolean(s) &&
@@ -102,18 +190,16 @@ async function startServer() {
             .slice(0, 40)
         : [];
 
-      const ai = createGeminiClient();
+      const ai = getGeminiClient();
 
-      // Stage 1: Dedicated noise-resilient ASR transcription
-      const transcribeStart = Date.now();
-      const vocabHint =
-        dictionaryTerms.length > 0
-          ? ` Pay close attention to accurate spelling of these custom terms if spoken: ${dictionaryTerms.join(', ')}.`
-          : '';
-
-      const transcribeResponse = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
+      // FAST PATH (Default): Single-pass multimodal transcription + Smart Flow cleanup
+      if (speedProfile === 'fast') {
+        const systemInstruction = buildSinglePassInstruction(
+          cleanupMode,
+          dictionaryTerms,
+          snippets
+        );
+        const contents = {
           parts: [
             {
               inlineData: {
@@ -122,13 +208,115 @@ async function startServer() {
               },
             },
             {
-              text:
-                'Transcribe the spoken speech accurately. Ignore background ambient noise, fan hum, keyboard clicks, and silence. If there is no intelligible human speech, respond with an empty string.' +
-                vocabHint,
+              text: 'Output the cleaned transcript of the attached audio, or [[EMPTY]] if silent.',
             },
           ],
-        },
-      });
+        };
+
+        let response;
+        try {
+          response = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.MINIMAL,
+              },
+            },
+          });
+        } catch (err) {
+          if (!isModelNotFoundError(err)) {
+            throw err;
+          }
+          response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.LOW,
+              },
+            },
+          });
+        }
+
+        const cleanedText = (response.text ?? '').trim();
+        const totalMs = Date.now() - startedAt;
+
+        if (
+          !cleanedText ||
+          /^\[\[?empty\]?\]$/i.test(cleanedText) ||
+          /^(\[silence\]|\[no speech\]|\(silence\)|no intelligible speech\.?|\.+)$/i.test(
+            cleanedText
+          )
+        ) {
+          res.json({
+            rawText: '',
+            cleanedText: '',
+            fillersRemovedCount: 0,
+            transcribeMs: totalMs,
+            cleanupMs: 0,
+            totalMs,
+            emptySpeech: true,
+          });
+          return;
+        }
+
+        res.json({
+          rawText: cleanedText,
+          cleanedText,
+          fillersRemovedCount: 0,
+          transcribeMs: totalMs,
+          cleanupMs: 0,
+          totalMs,
+        });
+        return;
+      }
+
+      // PRECISION PATH (Optional 2-pass): Dedicated ASR + separate cleanup pass with raw diff
+      const transcribeStart = Date.now();
+      const vocabHint =
+        dictionaryTerms.length > 0
+          ? ` Pay close attention to accurate spelling of these custom terms if spoken: ${dictionaryTerms.join(', ')}.`
+          : '';
+
+      const transcribeContents = {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: audioBase64,
+            },
+          },
+          {
+            text:
+              'Transcribe the spoken speech accurately. Ignore background ambient noise, fan hum, keyboard clicks, and silence. If there is no intelligible human speech, respond with an empty string.' +
+              vocabHint,
+          },
+        ],
+      };
+
+      let transcribeResponse;
+      try {
+        transcribeResponse = await ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: transcribeContents,
+        });
+      } catch (transcribeErr) {
+        if (!isModelNotFoundError(transcribeErr)) {
+          throw transcribeErr;
+        }
+        transcribeResponse = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: transcribeContents,
+          config: {
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        });
+      }
 
       const rawText = (transcribeResponse.text ?? '').trim();
       const transcribeMs = Date.now() - transcribeStart;
@@ -146,50 +334,44 @@ async function startServer() {
         return;
       }
 
-      // Apply deterministic snippet check for verbatim mode or if cleanup is skipped
       let cleanedText = rawText;
       let cleanupMs = 0;
 
       if (cleanupMode !== 'verbatim') {
         const cleanupStart = Date.now();
-        const snippetBlock =
-          snippets.length > 0
-            ? `\nVoice snippet replacements (if the speaker says the trigger phrase, replace it with the exact replacement text):\n${snippets
-                .map((s) => `- "${s.triggerPhrase.trim()}" => ${s.replacementText.trim()}`)
-                .join('\n')}`
-            : '';
+        const systemInstruction = buildSinglePassInstruction(
+          cleanupMode,
+          dictionaryTerms,
+          snippets
+        );
 
-        const dictBlock =
-          dictionaryTerms.length > 0
-            ? `\nCustom vocabulary (enforce exact spelling/casing when these words appear): ${dictionaryTerms.join(', ')}.`
-            : '';
-
-        const systemInstruction =
-          cleanupMode === 'smart'
-            ? `You are a precision speech-to-text dictation cleaner. Transform raw dictated speech into clean, publication-ready text ready to be pasted straight into an email, chat, code editor, or document.
-Rules:
-1. Remove all vocal detractors and disfluencies: "um", "uh", "er", "ah", "hmm", filler "like", "you know", "I mean", false starts, and repeated stutters.
-2. Resolve mid-sentence self-corrections seamlessly (e.g., "let's meet Tuesday—actually no, make it Wednesday at 3" becomes "Let's meet Wednesday at 3.").
-3. Apply crisp punctuation, sentence capitalization, and natural formatting for numbers, times, dates, and URLs.
-4. Interpret explicit spoken formatting cues ("new line", "new paragraph") as actual line breaks.
-5. Preserve the speaker's exact intent, tone, and wording—never add new ideas, never answer questions spoken by the user, never add explanations, and never wrap the result in quotation marks.
-6. Output ONLY the final cleaned text and nothing else.${dictBlock}${snippetBlock}`
-            : `You are a light speech-to-text cleaner.
-Rules:
-1. Remove only obvious filler sounds ("um", "uh", "er", "ah") and accidental word repetitions.
-2. Fix punctuation and capitalization while preserving the speaker's exact phrasing and word order.
-3. Output ONLY the cleaned text with no explanations or surrounding quotes.${dictBlock}${snippetBlock}`;
-
-        const cleanupResponse = await ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
-          contents: rawText,
-          config: {
-            systemInstruction,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.MINIMAL,
+        let cleanupResponse;
+        try {
+          cleanupResponse = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: rawText,
+            config: {
+              systemInstruction,
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.MINIMAL,
+              },
             },
-          },
-        });
+          });
+        } catch (cleanupErr) {
+          if (!isModelNotFoundError(cleanupErr)) {
+            throw cleanupErr;
+          }
+          cleanupResponse = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: rawText,
+            config: {
+              systemInstruction,
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.LOW,
+              },
+            },
+          });
+        }
 
         const polished = (cleanupResponse.text ?? '').trim();
         if (polished) {
@@ -210,9 +392,9 @@ Rules:
         totalMs: Date.now() - startedAt,
       });
     } catch (error) {
-      const err = error as { status?: number; message?: string };
+      const err = error as { status?: number };
       const status = typeof err.status === 'number' && err.status >= 400 ? err.status : 500;
-      const message = err.message || 'Dictation processing failed.';
+      const message = formatGeminiError(error);
       console.error('[POST /api/dictate] error:', message);
       res.status(status).json({ error: message });
     }

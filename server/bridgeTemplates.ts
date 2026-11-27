@@ -132,7 +132,7 @@ public static class CadenceWin32 {
                 }
 
                 Clipboard.SetText(text);
-                Thread.Sleep(35);
+                Thread.Sleep(15);
 
                 // Ensure hotkey modifiers are released before sending Ctrl+V
                 keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
@@ -142,17 +142,26 @@ public static class CadenceWin32 {
                 keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
                 keybd_event(VK_RMENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
                 keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                Thread.Sleep(15);
+                Thread.Sleep(5);
 
                 keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
                 keybd_event(VK_V, 0, 0, UIntPtr.Zero);
-                Thread.Sleep(25);
+                Thread.Sleep(12);
                 keybd_event(VK_V, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
                 keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
 
+                // Restore previous clipboard asynchronously so /inject returns immediately
                 if (restoreClipboard && hadText && previousText != null) {
-                    Thread.Sleep(180);
-                    Clipboard.SetText(previousText);
+                    string restoreValue = previousText;
+                    Thread restoreThread = new Thread(() => {
+                        try {
+                            Thread.Sleep(180);
+                            Clipboard.SetText(restoreValue);
+                        } catch { }
+                    });
+                    restoreThread.SetApartmentState(ApartmentState.STA);
+                    restoreThread.IsBackground = true;
+                    restoreThread.Start();
                 }
             } catch (Exception ex) {
                 threadError = ex;
@@ -193,7 +202,7 @@ $HotkeyScript = {
         }
         $prevToggle = $toggleNow
 
-        Start-Sleep -Milliseconds 25
+        Start-Sleep -Milliseconds 10
     }
 }
 
@@ -236,7 +245,7 @@ $BroadcastScript = {
             }
             $lastBeat = Get-Date
         }
-        Start-Sleep -Milliseconds 20
+        Start-Sleep -Milliseconds 5
     }
 }
 

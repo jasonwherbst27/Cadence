@@ -181,6 +181,44 @@ export function AudioShortcutsView({
 
         {/* DSP & Earcon Toggles */}
         <div className="divide-y divide-[#1D212C] border-y border-[#1D212C]">
+          <div className="py-3.5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <span className="text-sm text-[#F3F4F6] block">Dictation Speed Pipeline</span>
+              <span className="text-xs text-[#9CA3AF]">
+                Fast runs a single multimodal pass over compressed Opus audio; Precision runs two
+                passes with raw-vs-cleaned diff.
+              </span>
+            </div>
+            <div
+              className="inline-flex items-center p-0.5 rounded-lg bg-[#12141A] border border-[#232734] shrink-0"
+              role="group"
+              aria-label="Dictation speed profile"
+            >
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ speedProfile: 'fast' })}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  preferences.speedProfile === 'fast'
+                    ? 'bg-[#1F2430] text-[#F3F4F6]'
+                    : 'text-[#9CA3AF] hover:text-[#E5E7EB]'
+                }`}
+              >
+                Fast (1-Pass)
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ speedProfile: 'precision' })}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  preferences.speedProfile === 'precision'
+                    ? 'bg-[#1F2430] text-[#F3F4F6]'
+                    : 'text-[#9CA3AF] hover:text-[#E5E7EB]'
+                }`}
+              >
+                Precision (2-Pass)
+              </button>
+            </div>
+          </div>
+
           <label className="py-3.5 flex items-center justify-between gap-4 cursor-pointer">
             <div>
               <span className="text-sm text-[#F3F4F6] block">85 Hz High-Pass Rumble Filter</span>

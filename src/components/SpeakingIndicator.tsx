@@ -49,76 +49,76 @@ export function SpeakingIndicator({
             : 'border-[#232734] hover:border-[#32384B]';
 
   if (isMini) {
-    return (
-      <div
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-full bg-[#12141A] border transition-colors duration-150 select-none ${borderTone}`}
-      >
-        <button
-          type="button"
-          onClick={onPrimaryAction}
-          aria-label={status === 'recording' ? 'Stop dictation' : 'Start dictation'}
-          className={`flex items-center justify-center w-8 h-8 rounded-full shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] ${
-            status === 'recording'
-              ? 'bg-[#F59E0B] text-[#0A0B0E]'
-              : status === 'delivered'
-                ? 'bg-[#10B981]/15 text-[#10B981]'
-                : 'bg-[#181B23] text-[#F3F4F6] hover:bg-[#232734]'
-          }`}
-        >
-          {status === 'recording' ? (
-            <Square className="w-3.5 h-3.5 fill-current" />
-          ) : status === 'delivered' ? (
-            <Check className="w-4 h-4" />
-          ) : (
-            <Mic className="w-4 h-4" />
-          )}
-        </button>
+    const miniBars = status === 'recording' ? bars.slice(1, 10) : IDLE_BARS.slice(1, 10);
+    const miniCapsuleTone =
+      status === 'recording'
+        ? 'border-[#F59E0B]/70 bg-[#141720]/95 shadow-[0_0_20px_-6px_rgba(245,158,11,0.45)]'
+        : status === 'polishing'
+          ? 'border-[#F59E0B]/50 bg-[#141720]/95'
+          : status === 'delivered'
+            ? 'border-[#10B981]/65 bg-[#141720]/95'
+            : status === 'error'
+              ? 'border-[#EF4444]/65 bg-[#141720]/95'
+              : 'border-white/20 bg-[#141720]/90 hover:border-white/35';
 
-        <div className="flex items-center gap-[3px] h-6 px-1" aria-hidden="true">
-          {displayBars.map((level, idx) => (
+    return (
+      <button
+        type="button"
+        onClick={onPrimaryAction}
+        onContextMenu={(e) => {
+          if (status === 'recording') {
+            e.preventDefault();
+            onCancel();
+          }
+        }}
+        disabled={status === 'polishing'}
+        title={
+          status === 'recording'
+            ? 'Click to insert · Right-click or Esc to cancel'
+            : 'Click or use shortcut to dictate'
+        }
+        aria-label={
+          status === 'recording'
+            ? 'Listening — click to stop and insert'
+            : status === 'polishing'
+              ? 'Polishing speech'
+              : status === 'delivered'
+                ? 'Text inserted'
+                : 'Ready — click or hold shortcut to dictate'
+        }
+        className={`inline-flex items-center justify-center px-3 py-1.5 rounded-full border backdrop-blur-md transition-all duration-150 select-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] ${miniCapsuleTone}`}
+      >
+        <span className="flex items-center justify-center gap-[2.5px] h-4" aria-hidden="true">
+          {miniBars.map((level, idx) => (
             <span
               key={idx}
               style={{
-                transform: `scaleY(${status === 'polishing' ? 0.65 : level})`,
+                transform: `scaleY(${
+                  status === 'recording'
+                    ? level
+                    : status === 'polishing'
+                      ? 0.72
+                      : Math.max(0.18, level * 0.45)
+                })`,
                 animationDelay: status === 'polishing' ? `${idx * 65}ms` : undefined,
               }}
-              className={`w-[3px] h-6 rounded-full origin-center transition-transform duration-75 ${
+              className={`w-[2px] h-4 rounded-full origin-center transition-transform duration-75 will-change-transform ${
                 status === 'recording'
                   ? gateOpen
                     ? 'bg-[#F59E0B]'
-                    : 'bg-[#F59E0B]/35'
+                    : 'bg-[#F59E0B]/40'
                   : status === 'polishing'
-                    ? 'bg-[#F59E0B]/80 animate-cadence-sweep'
+                    ? 'bg-[#F59E0B]/85 animate-cadence-sweep'
                     : status === 'delivered'
                       ? 'bg-[#10B981]'
-                      : 'bg-[#4B5563]/60'
+                      : status === 'error'
+                        ? 'bg-[#EF4444]'
+                        : 'bg-[#E5E7EB]/65'
               }`}
             />
           ))}
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="font-mono text-xs tabular-nums text-[#9CA3AF] whitespace-nowrap">
-            {status === 'recording'
-              ? formatTimer(elapsedSeconds)
-              : status === 'polishing'
-                ? 'Cleaning'
-                : status === 'delivered'
-                  ? 'Inserted'
-                  : 'Ready'}
-          </span>
-          {status === 'recording' && (
-            <button
-              type="button"
-              onClick={onCancel}
-              aria-label="Cancel recording"
-              className="flex items-center justify-center w-6 h-6 rounded-full text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-[#232734] transition-colors cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
+        </span>
+      </button>
     );
   }
 

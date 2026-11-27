@@ -11,6 +11,8 @@ export type TriggerMode = 'ptt' | 'toggle';
 
 export type CleanupMode = 'smart' | 'light' | 'verbatim';
 
+export type SpeedProfile = 'fast' | 'precision';
+
 export type NoiseGateLevel = 'low' | 'medium' | 'high';
 
 export type DeliveryMethod = 'windows-bridge' | 'clipboard' | 'scratchpad';
@@ -69,6 +71,7 @@ export interface UserPreferences {
   silenceTrimEnabled: boolean;
   earconsEnabled: boolean;
   cleanupMode: CleanupMode;
+  speedProfile: SpeedProfile;
   autoCopyClipboard: boolean;
   pttShortcut: ShortcutBinding;
   toggleShortcut: ShortcutBinding;
@@ -98,6 +101,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   silenceTrimEnabled: true,
   earconsEnabled: true,
   cleanupMode: 'smart',
+  speedProfile: 'fast',
   autoCopyClipboard: true,
   pttShortcut: {
     code: 'MetaLeft',

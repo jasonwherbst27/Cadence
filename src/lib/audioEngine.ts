@@ -4,7 +4,9 @@ let sharedToneCtx: AudioContext | null = null;
 
 function getToneContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return null;
   if (!sharedToneCtx || sharedToneCtx.state === 'closed') {
     sharedToneCtx = new AudioCtx();
@@ -80,121 +82,33 @@ export interface CaptureOptions {
 }
 
 export interface CaptureResult {
-  audioBase64: string;
+  audioBlob: Blob;
   mimeType: string;
   durationMs: number;
   hadVoiceActivity: boolean;
 }
 
-const TARGET_SAMPLE_RATE = 16000;
 const BAR_COUNT = 11;
 
-function downsampleBuffer(
-  input: Float32Array,
-  inputSampleRate: number,
-  targetRate: number
-): Float32Array {
-  if (inputSampleRate === targetRate) return input;
-  const ratio = inputSampleRate / targetRate;
-  const outputLength = Math.max(1, Math.round(input.length / ratio));
-  const result = new Float32Array(outputLength);
-  let offsetResult = 0;
-  let offsetBuffer = 0;
-  while (offsetResult < result.length) {
-    const nextOffsetBuffer = Math.min(input.length, Math.round((offsetResult + 1) * ratio));
-    let accum = 0;
-    let count = 0;
-    for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
-      accum += input[i];
-      count++;
-    }
-    result[offsetResult] = count > 0 ? accum / count : 0;
-    offsetResult++;
-    offsetBuffer = nextOffsetBuffer;
+function selectCompressedMimeType(): string | null {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return null;
   }
-  return result;
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return null;
 }
 
-function applySoftGateAndTrim(
-  samples: Float32Array,
-  sampleRate: number,
-  thresholdDb: number,
-  trimSilence: boolean
-): { processed: Float32Array; hadVoice: boolean } {
-  const frameSize = Math.floor(sampleRate * 0.02); // 20ms frames
-  const totalFrames = Math.ceil(samples.length / frameSize);
-  const frameActive = new Uint8Array(totalFrames);
-
-  // Relax threshold slightly by 4dB for speech tails so quiet consonants survive cleanly
-  const linearThreshold = Math.pow(10, (thresholdDb - 4) / 20);
-  let activeCount = 0;
-
-  for (let f = 0; f < totalFrames; f++) {
-    const start = f * frameSize;
-    const end = Math.min(samples.length, start + frameSize);
-    let sumSq = 0;
-    for (let i = start; i < end; i++) {
-      sumSq += samples[i] * samples[i];
-    }
-    const rms = Math.sqrt(sumSq / Math.max(1, end - start));
-    if (rms >= linearThreshold) {
-      frameActive[f] = 1;
-      activeCount++;
-    }
-  }
-
-  if (activeCount === 0) {
-    return { processed: samples, hadVoice: false };
-  }
-
-  // Dilate active mask with 180ms pre-roll (9 frames) and 260ms hangover (13 frames)
-  const dilated = new Uint8Array(totalFrames);
-  const preFrames = 9;
-  const postFrames = 13;
-  for (let f = 0; f < totalFrames; f++) {
-    if (frameActive[f] === 1) {
-      const from = Math.max(0, f - preFrames);
-      const to = Math.min(totalFrames - 1, f + postFrames);
-      for (let j = from; j <= to; j++) {
-        dilated[j] = 1;
-      }
-    }
-  }
-
-  // Softly attenuate background frames outside speech regions by -16dB rather than hard-chopping
-  const gated = new Float32Array(samples.length);
-  const floorAttenuation = 0.16;
-  for (let f = 0; f < totalFrames; f++) {
-    const gain = dilated[f] === 1 ? 1.0 : floorAttenuation;
-    const start = f * frameSize;
-    const end = Math.min(samples.length, start + frameSize);
-    for (let i = start; i < end; i++) {
-      gated[i] = samples[i] * gain;
-    }
-  }
-
-  if (!trimSilence) {
-    return { processed: gated, hadVoice: true };
-  }
-
-  let firstActiveFrame = 0;
-  while (firstActiveFrame < totalFrames && dilated[firstActiveFrame] === 0) {
-    firstActiveFrame++;
-  }
-  let lastActiveFrame = totalFrames - 1;
-  while (lastActiveFrame > firstActiveFrame && dilated[lastActiveFrame] === 0) {
-    lastActiveFrame--;
-  }
-
-  const sliceStart = Math.max(0, firstActiveFrame * frameSize);
-  const sliceEnd = Math.min(gated.length, (lastActiveFrame + 1) * frameSize);
-  return {
-    processed: gated.subarray(sliceStart, sliceEnd),
-    hadVoice: true,
-  };
-}
-
-function encodeWavBase64(samples: Float32Array, sampleRate: number): string {
+function encodeWavBlob(samples: Float32Array, sampleRate: number): Blob {
   const numSamples = samples.length;
   const buffer = new ArrayBuffer(44 + numSamples * 2);
   const view = new DataView(buffer);
@@ -210,8 +124,8 @@ function encodeWavBase64(samples: Float32Array, sampleRate: number): string {
   writeString(8, 'WAVE');
   writeString(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // Mono
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
@@ -226,13 +140,7 @@ function encodeWavBase64(samples: Float32Array, sampleRate: number): string {
     offset += 2;
   }
 
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
+  return new Blob([buffer], { type: 'audio/wav' });
 }
 
 export class AudioCaptureController {
@@ -241,19 +149,30 @@ export class AudioCaptureController {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private highPassNode: BiquadFilterNode | null = null;
   private analyserNode: AnalyserNode | null = null;
-  private processorNode: ScriptProcessorNode | null = null;
+  private destNode: MediaStreamAudioDestinationNode | null = null;
+  private fallbackProcessor: ScriptProcessorNode | null = null;
   private silentGainNode: GainNode | null = null;
 
-  private chunks: Float32Array[] = [];
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedBlobs: Blob[] = [];
+  private fallbackChunks: Float32Array[] = [];
+  private activeMimeType = 'audio/webm';
+
   private isRecording = false;
   private isMonitoring = false;
+  private hadVoiceFrames = 0;
   private activeDeviceId = '';
   private rafId: number | null = null;
   private recordStartedAt = 0;
   private currentOptions: CaptureOptions | null = null;
 
   public async warmUp(deviceId: string, highPassEnabled: boolean): Promise<void> {
-    if (this.stream && this.activeDeviceId === deviceId && this.audioCtx && this.audioCtx.state !== 'closed') {
+    if (
+      this.stream &&
+      this.activeDeviceId === deviceId &&
+      this.audioCtx &&
+      this.audioCtx.state !== 'closed'
+    ) {
       if (this.highPassNode) {
         this.highPassNode.frequency.value = highPassEnabled ? 85 : 10;
       }
@@ -276,7 +195,9 @@ export class AudioCaptureController {
     };
 
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) {
       stream.getTracks().forEach((t) => t.stop());
       throw new Error('Web Audio API is unavailable in this browser.');
@@ -297,38 +218,67 @@ export class AudioCaptureController {
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.68;
 
-    const processor = audioCtx.createScriptProcessor(2048, 1, 1);
-    const silentGain = audioCtx.createGain();
-    silentGain.gain.value = 0;
-
-    processor.onaudioprocess = (event) => {
-      if (!this.isRecording) return;
-      const inputData = event.inputBuffer.getChannelData(0);
-      this.chunks.push(new Float32Array(inputData));
-    };
+    const dest = audioCtx.createMediaStreamDestination();
 
     source.connect(highPass);
     highPass.connect(analyser);
-    analyser.connect(processor);
-    processor.connect(silentGain);
-    silentGain.connect(audioCtx.destination);
+    analyser.connect(dest);
+
+    const compressedMime = selectCompressedMimeType();
+    if (!compressedMime) {
+      const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      processor.onaudioprocess = (event) => {
+        if (!this.isRecording) return;
+        this.fallbackChunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+      };
+      analyser.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+      this.fallbackProcessor = processor;
+      this.silentGainNode = silentGain;
+    }
 
     this.stream = stream;
     this.audioCtx = audioCtx;
     this.sourceNode = source;
     this.highPassNode = highPass;
     this.analyserNode = analyser;
-    this.processorNode = processor;
-    this.silentGainNode = silentGain;
+    this.destNode = dest;
     this.activeDeviceId = deviceId;
   }
 
   public async startRecording(options: CaptureOptions): Promise<void> {
     this.currentOptions = options;
     await this.warmUp(options.deviceId, options.highPassEnabled);
-    this.chunks = [];
+
+    this.recordedBlobs = [];
+    this.fallbackChunks = [];
+    this.hadVoiceFrames = 0;
     this.isRecording = true;
     this.recordStartedAt = performance.now();
+
+    const compressedMime = selectCompressedMimeType();
+    if (compressedMime && this.destNode) {
+      this.activeMimeType = compressedMime.split(';')[0] || 'audio/webm';
+      const recorder = new MediaRecorder(this.destNode.stream, {
+        mimeType: compressedMime,
+        audioBitsPerSecond: 24000,
+      });
+      recorder.ondataavailable = (evt) => {
+        if (evt.data && evt.data.size > 0) {
+          this.recordedBlobs.push(evt.data);
+        }
+      };
+      // Collect small timeslices so final stop flushes instantaneously
+      recorder.start(120);
+      this.mediaRecorder = recorder;
+    } else {
+      this.activeMimeType = 'audio/wav';
+      this.mediaRecorder = null;
+    }
+
     this.startMeterLoop();
   }
 
@@ -356,13 +306,23 @@ export class AudioCaptureController {
 
   public cancelRecording(): void {
     this.isRecording = false;
-    this.chunks = [];
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.ondataavailable = null;
+        this.mediaRecorder.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    this.mediaRecorder = null;
+    this.recordedBlobs = [];
+    this.fallbackChunks = [];
     if (!this.isMonitoring) {
       this.stopMeterLoop();
     }
   }
 
-  public stopRecording(): CaptureResult | null {
+  public async stopRecording(): Promise<CaptureResult | null> {
     if (!this.isRecording || !this.audioCtx || !this.currentOptions) {
       this.isRecording = false;
       return null;
@@ -370,38 +330,52 @@ export class AudioCaptureController {
 
     this.isRecording = false;
     const durationMs = Math.max(0, Math.round(performance.now() - this.recordStartedAt));
+    const hadVoiceActivity = this.hadVoiceFrames >= 2;
+
     if (!this.isMonitoring) {
       this.stopMeterLoop();
     }
 
-    const totalLength = this.chunks.reduce((acc, c) => acc + c.length, 0);
-    if (totalLength === 0) {
-      return null;
+    const recorder = this.mediaRecorder;
+    this.mediaRecorder = null;
+
+    if (recorder && recorder.state !== 'inactive') {
+      const audioBlob = await new Promise<Blob>((resolve) => {
+        recorder.onstop = () => {
+          resolve(new Blob(this.recordedBlobs, { type: this.activeMimeType }));
+        };
+        try {
+          recorder.stop();
+        } catch {
+          resolve(new Blob(this.recordedBlobs, { type: this.activeMimeType }));
+        }
+      });
+      this.recordedBlobs = [];
+      if (audioBlob.size === 0) return null;
+      return {
+        audioBlob,
+        mimeType: this.activeMimeType,
+        durationMs,
+        hadVoiceActivity,
+      };
     }
 
+    // Uncompressed WAV fallback for browsers without MediaRecorder Opus
+    const totalLength = this.fallbackChunks.reduce((acc, c) => acc + c.length, 0);
+    if (totalLength === 0) return null;
     const merged = new Float32Array(totalLength);
     let offset = 0;
-    for (const chunk of this.chunks) {
+    for (const chunk of this.fallbackChunks) {
       merged.set(chunk, offset);
       offset += chunk.length;
     }
-    this.chunks = [];
-
-    const downsampled = downsampleBuffer(merged, this.audioCtx.sampleRate, TARGET_SAMPLE_RATE);
-    const thresholdDb = NOISE_GATE_THRESHOLDS_DB[this.currentOptions.noiseGateLevel];
-    const { processed, hadVoice } = applySoftGateAndTrim(
-      downsampled,
-      TARGET_SAMPLE_RATE,
-      thresholdDb,
-      this.currentOptions.silenceTrimEnabled
-    );
-
-    const audioBase64 = encodeWavBase64(processed, TARGET_SAMPLE_RATE);
+    this.fallbackChunks = [];
+    const wavBlob = encodeWavBlob(merged, this.audioCtx.sampleRate);
     return {
-      audioBase64,
+      audioBlob: wavBlob,
       mimeType: 'audio/wav',
       durationMs,
-      hadVoiceActivity: hadVoice,
+      hadVoiceActivity,
     };
   }
 
@@ -409,10 +383,19 @@ export class AudioCaptureController {
     this.isRecording = false;
     this.isMonitoring = false;
     this.stopMeterLoop();
-    this.chunks = [];
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop();
+      } catch {
+        // Ignore
+      }
+    }
+    this.mediaRecorder = null;
+    this.recordedBlobs = [];
+    this.fallbackChunks = [];
 
     try {
-      this.processorNode?.disconnect();
+      this.fallbackProcessor?.disconnect();
       this.analyserNode?.disconnect();
       this.highPassNode?.disconnect();
       this.sourceNode?.disconnect();
@@ -431,7 +414,8 @@ export class AudioCaptureController {
     this.sourceNode = null;
     this.highPassNode = null;
     this.analyserNode = null;
-    this.processorNode = null;
+    this.destNode = null;
+    this.fallbackProcessor = null;
     this.silentGainNode = null;
     this.activeDeviceId = '';
   }
@@ -448,7 +432,7 @@ export class AudioCaptureController {
         return;
       }
 
-      if (this.analyserNode && this.currentOptions?.onMetrics) {
+      if (this.analyserNode && this.currentOptions) {
         this.analyserNode.getFloatTimeDomainData(timeData);
         this.analyserNode.getByteFrequencyData(freqData);
 
@@ -460,9 +444,14 @@ export class AudioCaptureController {
         const db = rms > 0.00001 ? Math.max(-72, 20 * Math.log10(rms)) : -72;
         const thresholdDb = NOISE_GATE_THRESHOLDS_DB[this.currentOptions.noiseGateLevel];
         const gateOpen = db >= thresholdDb;
+
+        // Track voice activity with a 4dB grace margin so quiet consonants always count
+        if (this.isRecording && db >= thresholdDb - 4) {
+          this.hadVoiceFrames++;
+        }
+
         const normalizedLevel = Math.max(0, Math.min(1, (db + 64) / 56));
 
-        // Build 11 symmetric voice-band bars (focusing on 120Hz–3800Hz speech formants)
         const bars: number[] = [];
         const half = Math.floor(BAR_COUNT / 2);
         const speechBins = [2, 4, 7, 11, 16, 22];
@@ -477,7 +466,7 @@ export class AudioCaptureController {
           bars.push(shaped);
         }
 
-        this.currentOptions.onMetrics({
+        this.currentOptions.onMetrics?.({
           db: Math.round(db),
           normalizedLevel,
           gateOpen,
